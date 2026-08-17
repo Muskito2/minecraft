@@ -58,6 +58,11 @@ func init_chunk(p_level: Level, p_pos: Vector3i, p_size: int) -> void:
 	material_override = mat
 
 func rebuild() -> void:
+	# 1. Supprimer l'ancienne géométrie de collision
+	for child in get_children():
+		if child is StaticBody3D:
+			child.free()
+
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	

@@ -1,11 +1,11 @@
-[gd_scene load_steps=2 format=3]
+[gd_scene format=3 uid="uid://bxw4g31jyw8hu"]
 
-[ext_resource type="Script" path="res://scripts/ui/fps_counter.gd" id="1_fps"]
+[ext_resource type="Script" uid="uid://b2qrcgn6wkum6" path="res://scripts/ui/fps_counter.gd" id="1_fps"]
 
-[node name="FPSCounter" type="CanvasLayer"]
+[node name="FPSCounter" type="CanvasLayer" unique_id=950721914]
 script = ExtResource("1_fps")
 
-[node name="Label" type="Label" parent="."]
+[node name="Label" type="Label" parent="." unique_id=80445835]
 offset_left = 10.0
 offset_top = 10.0
 offset_right = 150.0

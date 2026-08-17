@@ -1,0 +1,14 @@
+[gd_scene format=3 uid="uid://dols0ew3rh3er"]
+
+[ext_resource type="Script" uid="uid://bjrc0mo6b57fs" path="res://scripts/ui/crosshair.gd" id="1_crosshair"]
+
+[node name="Crosshair" type="CanvasLayer" unique_id=1804809865]
+
+[node name="CenterContainer" type="CenterContainer" parent="." unique_id=2099677957]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+script = ExtResource("1_crosshair")

@@ -1,34 +1,57 @@
 class_name Tile
 extends RefCounted
 
-# Identifiants numériques des blocs
-const AIR = 0
-const ROCK = 1
-const GRASS = 2
-const DIRT = 3
+const AIR: int = 0
+const ROCK: int = 1
+const GRASS: int = 2
+const DIRT: int = 3
+const STONE: int = 4
+const WOOD: int = 5
+const BUSH: int = 6
+const BEDROCK: int = 7
+const WATER: int = 8
+const CALM_WATER: int = 9
+const LAVA: int = 10
+const CALM_LAVA: int = 11
+const SAND: int = 12
+const GRAVEL: int = 13
+const LOG: int = 17
+const LEAVES: int = 18
 
-# Mapping des index de textures (0 à 255) sur l'atlas terrain.png (grille 16x16)
-# 0 = Dessus de l'herbe, 1 = Roche, 2 = Terre, 3 = Côté de l'herbe
-static var textures := {
-	ROCK: {"all": 1},
-	DIRT: {"all": 2},
-	GRASS: {"top": 0, "bottom": 2, "side": 3}
-}
-
-# Détermine si un bloc est solide (bloque la vue et les mouvements)
 static func is_solid(id: int) -> bool:
-	return id != AIR
+	return id != AIR and id != WATER and id != CALM_WATER
 
-# Renvoie l'index de texture de l'atlas en fonction de la face du cube
-# face_dir_y correspond à la direction verticale de la normale (1 = UP, -1 = DOWN, 0 = CÔTÉS)
-static func get_texture_index(id: int, face_dir_y: int) -> int:
-	if not textures.has(id):
-		return 0
-	var tex_map: Dictionary = textures[id]
-	if tex_map.has("all"):
-		return tex_map["all"]
-	if face_dir_y == 1 and tex_map.has("top"):
-		return tex_map["top"]
-	if face_dir_y == -1 and tex_map.has("bottom"):
-		return tex_map["bottom"]
-	return tex_map.get("side", 0)
+static func is_opaque(id: int) -> bool:
+	return id != AIR and id != WATER and id != CALM_WATER and id != LEAVES
+
+static func get_texture_index(id: int, face_y: int) -> int:
+	match id:
+		ROCK, STONE:
+			return 1
+		GRASS:
+			if face_y > 0:
+				return 0   # Dessus (herbe)
+			elif face_y < 0:
+				return 2   # Dessous (terre)
+			else:
+				return 3   # Côtés (terre + bord herbe)
+		DIRT:
+			return 2
+		WOOD:
+			return 4
+		BEDROCK:
+			return 17
+		WATER, CALM_WATER:
+			return 14
+		SAND:
+			return 18
+		GRAVEL:
+			return 19
+		LOG:
+			if face_y != 0:
+				return 21  # Haut/Bas de la bûche
+			return 20      # Écorce sur les côtés
+		LEAVES:
+			return 22
+		_:
+			return 1
