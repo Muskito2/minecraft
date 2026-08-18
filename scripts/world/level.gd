@@ -4,13 +4,14 @@ extends Node3D
 signal level_loaded
 signal chunks_progress_updated(built: int, total: int, remaining: int)
 
-@export var width: int = 256
+@export var width: int = 1024
 @export var height: int = 64
-@export var depth: int = 256
+@export var depth: int = 1024
 @export var chunk_size: int = 16
 
 # Chargement de la classe C#
 const CHUNK_CS = preload("res://scripts/world/Chunk.cs")
+const LEVEL_GEN_CS = preload("res://scripts/world/LevelGen.cs")
 
 const FAST_INITIAL_CHUNKS: int = 90
 
@@ -123,10 +124,10 @@ func _update_ui_progress() -> void:
 		else:
 			progress_label.text = "Chunks: %d / %d (Complet)" % [built_chunks_count, total_chunks]
 
+
 func _threaded_generate() -> void:
-	var gen := LevelGen.new()
-	gen.generate(self, Callable(self, "_on_gen_progress"))
-	
+	var gen = LEVEL_GEN_CS.new()
+	gen.Generate(self, Callable(self, "_on_gen_progress"), 1337)
 	call_deferred("_on_voxels_ready")
 
 func _on_gen_progress(title: String, status: String, percent: float) -> void:
