@@ -1,6 +1,7 @@
 using Godot;
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 
 public partial class Chunk : MeshInstance3D
 {
@@ -55,6 +56,9 @@ public partial class Chunk : MeshInstance3D
 		Visible = false;
 	}
 
+	/// <summary>
+	/// Calcule la géométrie de manière thread-safe (utilisable sur n'importe quel thread de fond).
+	/// </summary>
 	public ChunkMeshData BuildMeshData(byte[] blocks, int worldWidth, int worldHeight, int worldDepth)
 	{
 		int startX = ChunkPos.X;
@@ -160,6 +164,9 @@ public partial class Chunk : MeshInstance3D
 		};
 	}
 
+	/// <summary>
+	/// Applique les données géométriques sur le Main Thread.
+	/// </summary>
 	public void ApplyMeshData(ChunkMeshData data, bool generateCollision = true)
 	{
 		if (!data.HasGeometry)
@@ -187,6 +194,32 @@ public partial class Chunk : MeshInstance3D
 		}
 	}
 
+	/// <summary>
+	/// Reconstruction Asynchrone : exécute le calcul de mesh en tâche de fond (0 freeze sur le Main Thread).
+	/// </summary>
+	public void RebuildAsync(bool generateCollision = true)
+{
+	byte[] blocks = (byte[])LevelNode.Get("blocks");
+	int worldWidth = (int)LevelNode.Get("width");
+	int worldHeight = (int)LevelNode.Get("height");
+	int worldDepth = (int)LevelNode.Get("depth");
+
+	// Exécute le calcul lourd sur le pool de threads C#
+	Task.Run(() =>
+	{
+		ChunkMeshData data = BuildMeshData(blocks, worldWidth, worldHeight, worldDepth);
+
+		// Renvoie l'assignation du maillage sur le Main Thread
+		Callable.From(() =>
+		{
+			ApplyMeshData(data, generateCollision);
+		}).CallDeferred();
+	});
+}
+
+	/// <summary>
+	/// Reconstruction synchrone immédiate (pour le spawn initial rapide).
+	/// </summary>
 	public void Rebuild(bool generateCollision = true)
 	{
 		byte[] blocks = (byte[])LevelNode.Get("blocks");
