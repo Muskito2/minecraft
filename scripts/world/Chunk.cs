@@ -55,16 +55,13 @@ public partial class Chunk : MeshInstance3D
 		Visible = false;
 	}
 
-	/// <summary>
-	/// Calcule la géométrie de manière thread-safe (utilisable dans un Task ou Thread de fond).
-	/// </summary>
 	public ChunkMeshData BuildMeshData(byte[] blocks, int worldWidth, int worldHeight, int worldDepth)
 	{
 		int startX = ChunkPos.X;
 		int startY = ChunkPos.Y;
 		int startZ = ChunkPos.Z;
 
-		// 1. Scan ultra-rapide en mémoire contiguë
+		// 1. Scan mémoire contiguë ultra-rapide
 		bool hasBlocks = false;
 		for (int y = 0; y < ChunkSize && !hasBlocks; y++)
 		{
@@ -92,7 +89,7 @@ public partial class Chunk : MeshInstance3D
 		if (!hasBlocks)
 			return default;
 
-		// 2. Construction des sommets
+		// 2. Génération géométrique
 		var vertices = new List<Vector3>();
 		var uvs = new List<Vector2>();
 		var colors = new List<Color>();
@@ -163,9 +160,6 @@ public partial class Chunk : MeshInstance3D
 		};
 	}
 
-	/// <summary>
-	/// Applique les données de maillage au MeshInstance3D (doit s'exécuter sur le Main Thread).
-	/// </summary>
 	public void ApplyMeshData(ChunkMeshData data, bool generateCollision = true)
 	{
 		if (!data.HasGeometry)
@@ -193,9 +187,6 @@ public partial class Chunk : MeshInstance3D
 		}
 	}
 
-	/// <summary>
-	/// Reconstruction synchrone classique avec choix de générer ou non la collision.
-	/// </summary>
 	public void Rebuild(bool generateCollision = true)
 	{
 		byte[] blocks = (byte[])LevelNode.Get("blocks");
@@ -207,9 +198,6 @@ public partial class Chunk : MeshInstance3D
 		ApplyMeshData(data, generateCollision);
 	}
 
-	/// <summary>
-	/// S'assure que la collision est active pour ce chunk (à appeler quand le joueur entre dans le rayon).
-	/// </summary>
 	public void EnsureCollision()
 	{
 		if (Mesh is ArrayMesh arrMesh)
