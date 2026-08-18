@@ -25,6 +25,10 @@ window/size/viewport_width=2560
 window/size/viewport_height=1440
 window/stretch/mode="canvas_items"
 
+[dotnet]
+
+project/assembly_name="Minecraft Classic Godot"
+
 [input]
 
 move_forward={

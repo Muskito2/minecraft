@@ -1,0 +1,206 @@
+using Godot;
+using System;
+using System.Collections.Generic;
+
+public partial class Chunk : MeshInstance3D
+{
+	public Node LevelNode; // Référence vers Level
+	public Vector3I ChunkPos;
+	public int ChunkSize = 16;
+
+	// Définition statique des 6 faces
+	private static readonly Vector3I[] FaceDirs = new Vector3I[]
+	{
+		new Vector3I(0, 1, 0),   // HAUT (Y+)
+		new Vector3I(0, -1, 0),  // BAS (Y-)
+		new Vector3I(0, 0, -1),  // NORD (Z-)
+		new Vector3I(0, 0, 1),   // SUD (Z+)
+		new Vector3I(-1, 0, 0),  // OUEST (X-)
+		new Vector3I(1, 0, 0)    // EST (X+)
+	};
+
+	private static readonly float[] FaceLights = new float[] { 1.0f, 0.5f, 0.8f, 0.8f, 0.6f, 0.6f };
+
+	private static readonly Vector3[][] FaceVertices = new Vector3[][]
+	{
+		new Vector3[] { new Vector3(0, 1, 0), new Vector3(1, 1, 0), new Vector3(1, 1, 1), new Vector3(0, 1, 1) },
+		new Vector3[] { new Vector3(0, 0, 1), new Vector3(1, 0, 1), new Vector3(1, 0, 0), new Vector3(0, 0, 0) },
+		new Vector3[] { new Vector3(1, 1, 0), new Vector3(0, 1, 0), new Vector3(0, 0, 0), new Vector3(1, 0, 0) },
+		new Vector3[] { new Vector3(0, 1, 1), new Vector3(1, 1, 1), new Vector3(1, 0, 1), new Vector3(0, 0, 1) },
+		new Vector3[] { new Vector3(0, 1, 0), new Vector3(0, 1, 1), new Vector3(0, 0, 1), new Vector3(0, 0, 0) },
+		new Vector3[] { new Vector3(1, 1, 1), new Vector3(1, 1, 0), new Vector3(1, 0, 0), new Vector3(1, 0, 1) }
+	};
+
+	public void InitChunk(Node level, Vector3I pos, int size, StandardMaterial3D sharedMaterial)
+	{
+		LevelNode = level;
+		ChunkPos = pos;
+		ChunkSize = size;
+		Position = new Vector3(pos.X, pos.Y, pos.Z);
+		MaterialOverride = sharedMaterial; // Utilise un matériau partagé au lieu de le recharger à chaque chunk
+	}
+
+	public void Rebuild()
+	{
+		// 1. Appel rapide pour récupérer le tableau d'octets de Level
+		byte[] blocks = (byte[])LevelNode.Get("blocks");
+		int worldWidth = (int)LevelNode.Get("width");
+		int worldHeight = (int)LevelNode.Get("height");
+		int worldDepth = (int)LevelNode.Get("depth");
+
+		// 2. Vérification ultra-rapide si le chunk est 100% vide
+		bool hasBlocks = false;
+		for (int x = 0; x < ChunkSize && !hasBlocks; x++)
+		{
+			for (int y = 0; y < ChunkSize && !hasBlocks; y++)
+			{
+				for (int z = 0; z < ChunkSize; z++)
+				{
+					if (GetTileRaw(blocks, ChunkPos.X + x, ChunkPos.Y + y, ChunkPos.Z + z, worldWidth, worldHeight, worldDepth) != 0)
+					{
+						hasBlocks = true;
+						break;
+					}
+				}
+			}
+		}
+
+		if (!hasBlocks)
+		{
+			Mesh = null;
+			UpdateCollision(null);
+			return;
+		}
+
+		// 3. Construction des arrays bruts (beaucoup plus rapide que SurfaceTool)
+		var vertices = new List<Vector3>();
+		var uvs = new List<Vector2>();
+		var colors = new List<Color>();
+
+		float uvSize = 1.0f / 16.0f;
+
+		for (int x = 0; x < ChunkSize; x++)
+		{
+			for (int y = 0; y < ChunkSize; y++)
+			{
+				for (int z = 0; z < ChunkSize; z++)
+				{
+					int wx = ChunkPos.X + x;
+					int wy = ChunkPos.Y + y;
+					int wz = ChunkPos.Z + z;
+
+					int id = GetTileRaw(blocks, wx, wy, wz, worldWidth, worldHeight, worldDepth);
+					if (id == 0) continue; // AIR
+
+					Vector3 blockPos = new Vector3(x, y, z);
+
+					for (int f = 0; f < 6; f++)
+					{
+						Vector3I dir = FaceDirs[f];
+						int neighborId = GetTileRaw(blocks, wx + dir.X, wy + dir.Y, wz + dir.Z, worldWidth, worldHeight, worldDepth);
+
+						// Si le voisin n'est pas opaque
+						if (!IsOpaque(neighborId))
+						{
+							if (id == 18 && neighborId == 18) continue; // Ne pas dessiner faces internes entre feuilles
+
+							int texIdx = GetTextureIndex(id, dir.Y);
+							float u0 = (texIdx % 16) * uvSize;
+							float v0 = (texIdx / 16) * uvSize;
+							float u1 = u0 + uvSize;
+							float v1 = v0 + uvSize;
+
+							float l = FaceLights[f];
+							Color c = new Color(l, l, l, 1.0f);
+
+							Vector3 vTL = blockPos + FaceVertices[f][0];
+							Vector3 vTR = blockPos + FaceVertices[f][1];
+							Vector3 vBR = blockPos + FaceVertices[f][2];
+							Vector3 vBL = blockPos + FaceVertices[f][3];
+
+							// Triangle 1
+							vertices.Add(vTL); uvs.Add(new Vector2(u0, v0)); colors.Add(c);
+							vertices.Add(vTR); uvs.Add(new Vector2(u1, v0)); colors.Add(c);
+							vertices.Add(vBR); uvs.Add(new Vector2(u1, v1)); colors.Add(c);
+
+							// Triangle 2
+							vertices.Add(vTL); uvs.Add(new Vector2(u0, v0)); colors.Add(c);
+							vertices.Add(vBR); uvs.Add(new Vector2(u1, v1)); colors.Add(c);
+							vertices.Add(vBL); uvs.Add(new Vector2(u0, v1)); colors.Add(c);
+						}
+					}
+				}
+			}
+		}
+
+		if (vertices.Count > 0)
+		{
+			var arrays = new Godot.Collections.Array();
+			arrays.Resize((int)Mesh.ArrayType.Max);
+			arrays[(int)Mesh.ArrayType.Vertex] = vertices.ToArray();
+			arrays[(int)Mesh.ArrayType.TexUV] = uvs.ToArray();
+			arrays[(int)Mesh.ArrayType.Color] = colors.ToArray();
+
+			var arrMesh = new ArrayMesh();
+			arrMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+			Mesh = arrMesh;
+			UpdateCollision(arrMesh);
+		}
+		else
+		{
+			Mesh = null;
+			UpdateCollision(null);
+		}
+	}
+
+	private void UpdateCollision(ArrayMesh newMesh)
+	{
+		var colShape = FindChild("CollisionShape3D", true, false) as CollisionShape3D;
+		if (newMesh == null)
+		{
+			if (colShape != null) colShape.Shape = null;
+			return;
+		}
+
+		if (colShape != null)
+		{
+			colShape.Shape = newMesh.CreateTrimeshShape();
+		}
+		else
+		{
+			CreateTrimeshCollision();
+		}
+	}
+
+	private static int GetTileRaw(byte[] blocks, int x, int y, int z, int w, int h, int d)
+	{
+		if (x < 0 || x >= w || y < 0 || y >= h || z < 0 || z >= d) return 0;
+		return blocks[(y * d + z) * w + x];
+	}
+
+	private static bool IsOpaque(int id)
+	{
+		return id != 0 && id != 8 && id != 9 && id != 18; // AIR, WATER, CALM_WATER, LEAVES
+	}
+
+	private static int GetTextureIndex(int id, int faceY)
+	{
+		switch (id)
+		{
+			case 1: case 4: return 1; // ROCK, STONE
+			case 2: // GRASS
+				if (faceY > 0) return 0;
+				if (faceY < 0) return 2;
+				return 3;
+			case 3: return 2;  // DIRT
+			case 5: return 4;  // WOOD
+			case 7: return 17; // BEDROCK
+			case 8: case 9: return 14; // WATER
+			case 12: return 18; // SAND
+			case 13: return 19; // GRAVEL
+			case 17: return faceY != 0 ? 21 : 20; // LOG
+			case 18: return 22; // LEAVES
+			default: return 1;
+		}
+	}
+}
