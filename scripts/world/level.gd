@@ -11,10 +11,10 @@ enum RenderDistance {
 	FAR = 22
 }
 
-@export var render_distance_preset: RenderDistance = RenderDistance.FAR
-@export var width: int = 1300
+@export var render_distance_preset: RenderDistance = RenderDistance.SHORT
+@export var width: int = 1000
 @export var height: int = 64
-@export var depth: int = 1300
+@export var depth: int = 1000
 @export var chunk_size: int = 16
 @export var player_node: Node3D
 
@@ -22,10 +22,11 @@ enum RenderDistance {
 const FAST_QUEUE_TRIGGER: int = 200
 const SLOW_QUEUE_TRIGGER: int = 30
 
-const SLOW_BUILD_INTERVAL: float = 0.1
-const FAST_BUILD_INTERVAL: float = 0.005
+# Budget temps par frame en microsecondes (Time-Slicing)
+const FAST_TIME_BUDGET_USEC: int = 3000  # ~3.5 ms max allouées au dispatch en mode FAST
+const SLOW_TIME_BUDGET_USEC: int = 500  # ~1.0 ms max allouées au dispatch en mode SLOW
 
-# File de collisions
+# File de collisions (séparée et bridée pour éviter les freezes Trimesh)
 const COLLISION_RADIUS_CHUNKS: int = 1
 const COLLISION_BUILD_INTERVAL: float = 0.1
 
@@ -51,9 +52,7 @@ var collided_chunks_set: Dictionary = {}
 var total_chunks: int = 0
 var built_chunks_count: int = 0
 
-var mesh_timer: float = 0.0
 var collision_timer: float = 0.0
-
 var is_fast_mode: bool = true
 
 var shared_material: StandardMaterial3D
@@ -100,7 +99,7 @@ func _process(delta: float) -> void:
 
 	update_player_view_and_queues()
 
-	# Hystérésis du mode FAST / SLOW
+	# Logique d'hystérésis pour le mode FAST / SLOW
 	var in_queue: int = mesh_build_queue.size()
 	if is_fast_mode:
 		if in_queue < SLOW_QUEUE_TRIGGER:
@@ -109,22 +108,27 @@ func _process(delta: float) -> void:
 		if in_queue >= FAST_QUEUE_TRIGGER:
 			is_fast_mode = true
 
-	var current_mesh_interval: float = FAST_BUILD_INTERVAL if is_fast_mode else SLOW_BUILD_INTERVAL
+	# 1. Dépilage de la file Mesh par Time-Slicing (Budget strict par frame)
+	var time_budget: int = FAST_TIME_BUDGET_USEC if is_fast_mode else SLOW_TIME_BUDGET_USEC
+	var t_mesh_start: int = Time.get_ticks_usec()
+	var processed_meshes: bool = false
 
-	# 1. Dépilage de la file Mesh (Visuel Asynchrone)
-	mesh_timer += delta
-	if mesh_timer >= current_mesh_interval:
-		mesh_timer = 0.0
-		while mesh_build_queue.size() > 0:
-			var chunk = mesh_build_queue.pop_front()
-			queued_mesh_set.erase(chunk)
-			
-			if chunk and not built_chunks_set.has(chunk):
-				chunk.RebuildAsync(false)
-				built_chunks_set[chunk] = true
-				built_chunks_count += 1
-				_update_ui_progress()
-				break
+	while mesh_build_queue.size() > 0:
+		# Vérification du budget temps pour ne jamais faire chuter le framerate
+		if (Time.get_ticks_usec() - t_mesh_start) >= time_budget:
+			break
+
+		var chunk = mesh_build_queue.pop_front()
+		queued_mesh_set.erase(chunk)
+		
+		if chunk and not built_chunks_set.has(chunk):
+			chunk.RebuildAsync(false)
+			built_chunks_set[chunk] = true
+			built_chunks_count += 1
+			processed_meshes = true
+
+	if processed_meshes:
+		_update_ui_progress()
 
 	# 2. Dépilage de la file Collisions (Trimesh lissé à 0.1s)
 	collision_timer += delta
@@ -209,7 +213,7 @@ func _get_player_position() -> Vector3:
 func _update_ui_progress() -> void:
 	var in_mesh: int = mesh_build_queue.size()
 	var in_col: int = collision_build_queue.size()
-	var mode_txt: String = "FAST (0.01s)" if is_fast_mode else "SLOW (0.5s)"
+	var mode_txt: String = "FAST (Budget 3.5ms)" if is_fast_mode else "SLOW (Budget 1.0ms)"
 	chunks_progress_updated.emit(built_chunks_count, total_chunks, in_mesh)
 	if progress_label:
 		progress_label.text = "Chunks: %d bâtis (Mesh: %d | Col: %d) [%s]" % [built_chunks_count, in_mesh, in_col, mode_txt]
