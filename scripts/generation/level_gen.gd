@@ -72,28 +72,70 @@ func plant_trees(level: Level, rng: RandomNumberGenerator, height_map: Array[int
 	var w: int = level.width
 	var d: int = level.depth
 	var h: int = level.height
-	var tree_count: int = (w * d) / 80
 	
-	for _i in range(tree_count):
-		var tx: int = rng.randi_range(4, w - 5)
-		var tz: int = rng.randi_range(4, d - 5)
-		var ty: int = height_map[tx + tz * w] + 1
+	# Nombre de groupes d'arbres (Minecraft Classic)
+	var patch_count: int = (w * d) / 4000
+	
+	for _patch in range(patch_count):
+		var center_x: int = rng.randi_range(0, w - 1)
+		var center_z: int = rng.randi_range(0, d - 1)
 		
-		if ty <= WATER_LEVEL + 1 or level.get_tile(tx, ty - 1, tz) != Tile.GRASS:
-			continue
-		
-		var tree_height: int = rng.randi_range(4, 6)
-		if ty + tree_height + 2 >= h:
-			continue
-		
-		for ly in range(ty + tree_height - 3, ty + tree_height + 2):
-			var radius: int = 1 if ly >= ty + tree_height else 2
-			for lx in range(tx - radius, tx + radius + 1):
-				for lz in range(tz - radius, tz + radius + 1):
-					if abs(lx - tx) == radius and abs(lz - tz) == radius and (rng.randf() < 0.3 or ly >= ty + tree_height):
-						continue
-					if level.get_tile(lx, ly, lz) == Tile.AIR:
-						level.set_tile(lx, ly, lz, Tile.LEAVES)
-		
-		for th in range(tree_height):
-			level.set_tile(tx, ty + th, tz, Tile.LOG)
+		# 20 tentatives par groupe
+		for _attempt in range(20):
+			var tx: int = center_x
+			var tz: int = center_z
+			
+			# Marche aléatoire (jusqu'à 20 pas)
+			for _step in range(20):
+				tx += rng.randi_range(0, 5) - rng.randi_range(0, 5)
+				tz += rng.randi_range(0, 5) - rng.randi_range(0, 5)
+				
+				if tx < 0 or tz < 0 or tx >= w or tz >= d:
+					continue
+				
+				var ty: int = height_map[tx + tz * w] + 1
+				var tree_height: int = rng.randi_range(0, 2) + 4 # 4 à 6 blocs
+				var can_fit := true
+				
+				# 1. Vérification d'encombrement (boîte englobante)
+				for check_y in range(ty, ty + 2 + tree_height):
+					var check_radius: int = 1
+					if check_y >= ty + 1 + tree_height - 2:
+						check_radius = 2
+					
+					for check_x in range(tx - check_radius, tx + check_radius + 1):
+						for check_z in range(tz - check_radius, tz + check_radius + 1):
+							if check_x >= 0 and check_y >= 0 and check_z >= 0 and check_x < w and check_y < h and check_z < d:
+								if level.get_tile(check_x, check_y, check_z) != Tile.AIR:
+									can_fit = false
+									break
+							else:
+								can_fit = false
+								break
+						if not can_fit: break
+					if not can_fit: break
+				
+				# 2. Si l'espace est dégagé et posé sur de l'herbe valide
+				if can_fit:
+					var ground_tile: int = level.get_tile(tx, ty - 1, tz)
+					if ground_tile == Tile.GRASS and ty < h - tree_height - 1:
+						# L'herbe sous le tronc devient de la terre
+						level.set_tile(tx, ty - 1, tz, Tile.DIRT)
+						
+						# Construction du feuillage
+						for ly in range(ty - 3 + tree_height, ty + tree_height + 1):
+							var y_rel: int = ly - (ty + tree_height) # de -3 à 0
+							var radius: int = 1 - int(y_rel / 2)    # 1 au sommet, 2 en bas
+							
+							for lx in range(tx - radius, tx + radius + 1):
+								var dx: int = lx - tx
+								for lz in range(tz - radius, tz + radius + 1):
+									var dz: int = lz - tz
+									
+									# Élimination des coins selon la règle de Notch
+									if abs(dx) != radius or abs(dz) != radius or (rng.randi_range(0, 1) != 0 and y_rel != 0):
+										level.set_tile(lx, ly, lz, Tile.LEAVES)
+						
+						# Construction du tronc en bois
+						for th in range(tree_height):
+							level.set_tile(tx, ty + th, tz, Tile.LOG)

@@ -55,14 +55,33 @@ func init_chunk(p_level: Level, p_pos: Vector3i, p_size: int) -> void:
 	mat.albedo_texture = load("res://assets/textures/terrain.png")
 	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	
+	# --- ACTIVATION DE LA TRANSPARENCE POUR LES FEUILLES ---
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+	mat.alpha_scissor_threshold = 0.5
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED # Affiche les deux côtés des faces à travers les trous
+	mat.vertex_color_use_as_albedo = true        # Prend en compte l'ombrage par sommet (light)
+	
 	material_override = mat
 
 func rebuild() -> void:
-	# 1. Supprimer l'ancienne géométrie de collision
-	for child in get_children():
-		if child is StaticBody3D:
-			child.free()
+	# 1. Vérification rapide pour éviter de traiter les chunks 100% vides (ciel)
+	var has_blocks := false
+	for x in range(chunk_size):
+		for y in range(chunk_size):
+			for z in range(chunk_size):
+				if level.get_tile(chunk_pos.x + x, chunk_pos.y + y, chunk_pos.z + z) != Tile.AIR:
+					has_blocks = true
+					break
+			if has_blocks: break
+		if has_blocks: break
 
+	if not has_blocks:
+		mesh = null
+		_update_collision(null)
+		return
+
+	# 2. Construction du maillage
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	
@@ -82,7 +101,18 @@ func rebuild() -> void:
 				var pos := Vector3(x, y, z)
 				for f in FACES:
 					var neighbor: Vector3i = Vector3i(wx, wy, wz) + f["dir"]
-					if not level.is_solid(neighbor.x, neighbor.y, neighbor.z):
+					var neighbor_id: int = level.get_tile(neighbor.x, neighbor.y, neighbor.z)
+					
+					# Si le voisin n'est pas opaque (ex: AIR, WATER ou LEAVES d'un autre type), on affiche la face
+					var should_draw_face := false
+					if not Tile.is_opaque(neighbor_id):
+						# Évite d'afficher les faces internes entre deux blocs de feuilles identiques
+						if id == Tile.LEAVES and neighbor_id == Tile.LEAVES:
+							should_draw_face = false
+						else:
+							should_draw_face = true
+					
+					if should_draw_face:
 						has_geometry = true
 						var tex_idx: int = Tile.get_texture_index(id, f["dir"].y)
 						var u0: float = float(tex_idx % 16) * uv_size
@@ -110,6 +140,20 @@ func rebuild() -> void:
 						
 	if has_geometry:
 		mesh = st.commit()
-		create_trimesh_collision()
+		_update_collision(mesh)
 	else:
 		mesh = null
+		_update_collision(null)
+
+func _update_collision(new_mesh: ArrayMesh) -> void:
+	var col_shape: CollisionShape3D = find_child("CollisionShape3D", true, false)
+	
+	if new_mesh == null:
+		if col_shape:
+			col_shape.shape = null
+		return
+
+	if col_shape:
+		col_shape.shape = new_mesh.create_trimesh_shape()
+	else:
+		create_trimesh_collision()

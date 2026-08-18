@@ -1,6 +1,11 @@
 [gd_scene format=3 uid="uid://bxw4g31jyw8hu"]
 
 [ext_resource type="Script" uid="uid://b2qrcgn6wkum6" path="res://scripts/ui/fps_counter.gd" id="1_fps"]
+[ext_resource type="Texture2D" uid="uid://m2qukviwaeyj" path="res://assets/textures/terrain.png" id="2_terrain"]
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_leaves"]
+atlas = ExtResource("2_terrain")
+region = Rect2(96, 16, 16, 16)
 
 [node name="FPSCounter" type="CanvasLayer" unique_id=950721914]
 script = ExtResource("1_fps")
@@ -12,9 +17,36 @@ offset_right = 150.0
 offset_bottom = 33.0
 text = "60 fps"
 
-[node name="ChunkProgressLabel" type="Label" parent="." unique_id=1960372817]
+[node name="ChunkProgressLabel" type="Label" parent="." unique_id=602357803]
 offset_left = 10.0
 offset_top = 35.0
 offset_right = 350.0
 offset_bottom = 58.0
 text = "Chunks: 0 / 0"
+
+[node name="TexturePreview" type="Control" parent="." unique_id=1703021106]
+layout_mode = 3
+anchors_preset = 0
+offset_left = 10.0
+offset_top = 65.0
+offset_right = 260.0
+offset_bottom = 135.0
+
+[node name="LeavesIcon" type="TextureRect" parent="TexturePreview" unique_id=1760749999]
+texture_filter = 1
+layout_mode = 0
+offset_right = 48.0
+offset_bottom = 48.0
+texture = SubResource("AtlasTexture_leaves")
+expand_mode = 1
+stretch_mode = 5
+
+[node name="UVInfoLabel" type="Label" parent="TexturePreview" unique_id=887473477]
+layout_mode = 0
+offset_left = 56.0
+offset_right = 250.0
+offset_bottom = 48.0
+theme_override_font_sizes/font_size = 12
+text = "Leaves (Idx: 22)
+UV Min: (0.375, 0.0625)
+UV Max: (0.4375, 0.125)"
