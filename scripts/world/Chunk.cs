@@ -13,11 +13,13 @@ public partial class Chunk : MeshInstance3D
 		public bool HasGeometry => Vertices != null && Vertices.Length > 0;
 	}
 
+	// Référence mémoire globale partagée pour éviter toute copie interop GC/GDScript
+	public static byte[] WorldBlocks;
+
 	public Node LevelNode;
 	public Vector3I ChunkPos;
 	public int ChunkSize = 16;
 
-	// Définition statique des 6 faces
 	private static readonly Vector3I[] FaceDirs = new Vector3I[]
 	{
 		new Vector3I(0, 1, 0),   // HAUT (Y+)
@@ -56,11 +58,15 @@ public partial class Chunk : MeshInstance3D
 		Visible = false;
 	}
 
-	/// <summary>
-	/// Calcule la géométrie de manière thread-safe (utilisable sur n'importe quel thread de fond).
-	/// </summary>
+	public void SetBlockBuffer(byte[] blocks)
+	{
+		WorldBlocks = blocks;
+	}
+
 	public ChunkMeshData BuildMeshData(byte[] blocks, int worldWidth, int worldHeight, int worldDepth)
 	{
+		if (blocks == null) return default;
+
 		int startX = ChunkPos.X;
 		int startY = ChunkPos.Y;
 		int startZ = ChunkPos.Z;
@@ -164,9 +170,6 @@ public partial class Chunk : MeshInstance3D
 		};
 	}
 
-	/// <summary>
-	/// Applique les données géométriques sur le Main Thread.
-	/// </summary>
 	public void ApplyMeshData(ChunkMeshData data, bool generateCollision = true)
 	{
 		if (!data.HasGeometry)
@@ -194,42 +197,54 @@ public partial class Chunk : MeshInstance3D
 		}
 	}
 
-	/// <summary>
-	/// Reconstruction Asynchrone : exécute le calcul de mesh en tâche de fond (0 freeze sur le Main Thread).
-	/// </summary>
 	public void RebuildAsync(bool generateCollision = true)
-{
-	byte[] blocks = (byte[])LevelNode.Get("blocks");
-	int worldWidth = (int)LevelNode.Get("width");
-	int worldHeight = (int)LevelNode.Get("height");
-	int worldDepth = (int)LevelNode.Get("depth");
-
-	// Exécute le calcul lourd sur le pool de threads C#
-	Task.Run(() =>
 	{
-		ChunkMeshData data = BuildMeshData(blocks, worldWidth, worldHeight, worldDepth);
+		byte[] blocks = WorldBlocks;
+		int w = (int)LevelNode.Get("width");
+		int h = (int)LevelNode.Get("height");
+		int d = (int)LevelNode.Get("depth");
 
-		// Renvoie l'assignation du maillage sur le Main Thread
-		Callable.From(() =>
+		Task.Run(() =>
 		{
-			ApplyMeshData(data, generateCollision);
-		}).CallDeferred();
-	});
+			ChunkMeshData data = BuildMeshData(blocks, w, h, d);
+			Callable.From(() =>
+			{
+				ApplyMeshData(data, generateCollision);
+			}).CallDeferred();
+		});
+	}
+	
+	
+
+
+public void SetBlock(int x, int y, int z, int w, int d, byte type)
+{
+	if (WorldBlocks != null)
+	{
+		int idx = (y * d + z) * w + x;
+		if (idx >= 0 && idx < WorldBlocks.Length)
+		{
+			WorldBlocks[idx] = type;
+		}
+	}
 }
 
-	/// <summary>
-	/// Reconstruction synchrone immédiate (pour le spawn initial rapide).
-	/// </summary>
 	public void Rebuild(bool generateCollision = true)
+{
+	byte[] blocks = WorldBlocks;
+	if (blocks == null)
 	{
-		byte[] blocks = (byte[])LevelNode.Get("blocks");
-		int worldWidth = (int)LevelNode.Get("width");
-		int worldHeight = (int)LevelNode.Get("height");
-		int worldDepth = (int)LevelNode.Get("depth");
-
-		ChunkMeshData data = BuildMeshData(blocks, worldWidth, worldHeight, worldDepth);
-		ApplyMeshData(data, generateCollision);
+		blocks = (byte[])LevelNode.Get("blocks");
+		WorldBlocks = blocks;
 	}
+
+	int w = (int)LevelNode.Get("width");
+	int h = (int)LevelNode.Get("height");
+	int d = (int)LevelNode.Get("depth");
+
+	ChunkMeshData data = BuildMeshData(blocks, w, h, d);
+	ApplyMeshData(data, generateCollision);
+}
 
 	public void EnsureCollision()
 	{

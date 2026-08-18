@@ -7,26 +7,27 @@ signal chunks_progress_updated(built: int, total: int, remaining: int)
 enum RenderDistance {
 	VERY_SHORT = 4,
 	SHORT = 8,
-	NORMAL = 9,
+	NORMAL = 14,
 	FAR = 22
 }
 
-@export var render_distance_preset: RenderDistance = RenderDistance.NORMAL
-@export var width: int = 1600
+@export var render_distance_preset: RenderDistance = RenderDistance.FAR
+@export var width: int = 1300
 @export var height: int = 64
-@export var depth: int = 1600
+@export var depth: int = 1300
 @export var chunk_size: int = 16
 @export var player_node: Node3D
 
-# Seuils pour l'hystérésis du mode FAST
-const FAST_QUEUE_TRIGGER: int = 200   # Seuil haut : réactive le mode FAST
-const SLOW_QUEUE_TRIGGER: int = 30    # Seuil bas : repasse en mode SLOW
+# Hystérésis de la file de maillage
+const FAST_QUEUE_TRIGGER: int = 200
+const SLOW_QUEUE_TRIGGER: int = 30
 
-const SLOW_BUILD_INTERVAL: float = 0.2
-const FAST_BUILD_INTERVAL: float = 0.015
+const SLOW_BUILD_INTERVAL: float = 0.1
+const FAST_BUILD_INTERVAL: float = 0.005
 
+# File de collisions
 const COLLISION_RADIUS_CHUNKS: int = 1
-const COLLISION_BUILD_INTERVAL: float = 0.15
+const COLLISION_BUILD_INTERVAL: float = 0.1
 
 var voxels_ready_time_ms: float = 0.0
 var process_time_ms: float = 0.0
@@ -37,9 +38,13 @@ const LEVEL_GEN_CS = preload("res://scripts/world/LevelGen.cs")
 var blocks: PackedByteArray
 var chunks: Array = []
 
+# Files d'attente
 var mesh_build_queue: Array = []
 var collision_build_queue: Array = []
 
+# Dictionnaires O(1) pour éviter les scans linéaires .has()
+var queued_mesh_set: Dictionary = {}
+var queued_col_set: Dictionary = {}
 var built_chunks_set: Dictionary = {}
 var collided_chunks_set: Dictionary = {}
 
@@ -49,7 +54,6 @@ var built_chunks_count: int = 0
 var mesh_timer: float = 0.0
 var collision_timer: float = 0.0
 
-# État du mode FAST (initialement vrai au spawn)
 var is_fast_mode: bool = true
 
 var shared_material: StandardMaterial3D
@@ -96,7 +100,7 @@ func _process(delta: float) -> void:
 
 	update_player_view_and_queues()
 
-	# Logique d'hystérésis pour le mode FAST / SLOW
+	# Hystérésis du mode FAST / SLOW
 	var in_queue: int = mesh_build_queue.size()
 	if is_fast_mode:
 		if in_queue < SLOW_QUEUE_TRIGGER:
@@ -107,12 +111,14 @@ func _process(delta: float) -> void:
 
 	var current_mesh_interval: float = FAST_BUILD_INTERVAL if is_fast_mode else SLOW_BUILD_INTERVAL
 
-	# 1. Dépilage de la file Mesh
+	# 1. Dépilage de la file Mesh (Visuel Asynchrone)
 	mesh_timer += delta
 	if mesh_timer >= current_mesh_interval:
 		mesh_timer = 0.0
 		while mesh_build_queue.size() > 0:
 			var chunk = mesh_build_queue.pop_front()
+			queued_mesh_set.erase(chunk)
+			
 			if chunk and not built_chunks_set.has(chunk):
 				chunk.RebuildAsync(false)
 				built_chunks_set[chunk] = true
@@ -120,12 +126,14 @@ func _process(delta: float) -> void:
 				_update_ui_progress()
 				break
 
-	# 2. Dépilage de la file Collisions (0.1s)
+	# 2. Dépilage de la file Collisions (Trimesh lissé à 0.1s)
 	collision_timer += delta
 	if collision_timer >= COLLISION_BUILD_INTERVAL:
 		collision_timer = 0.0
 		while collision_build_queue.size() > 0:
 			var chunk = collision_build_queue.pop_front()
+			queued_col_set.erase(chunk)
+			
 			if chunk and not collided_chunks_set.has(chunk):
 				if not built_chunks_set.has(chunk):
 					chunk.Rebuild(true)
@@ -146,13 +154,14 @@ func update_player_view_and_queues() -> void:
 	var cz: int = int(floor(p_pos.z / float(chunk_size)))
 	var current_chunk_coord := Vector3i(cx, cy, cz)
 
-	# File collision
+	# A. File des collisions : Rayon = 1 (Voisinage immédiat du joueur)
 	for dx in range(-COLLISION_RADIUS_CHUNKS, COLLISION_RADIUS_CHUNKS + 1):
 		for dy in range(-COLLISION_RADIUS_CHUNKS, COLLISION_RADIUS_CHUNKS + 1):
 			for dz in range(-COLLISION_RADIUS_CHUNKS, COLLISION_RADIUS_CHUNKS + 1):
 				var chunk = get_chunk_at(cx + dx, cy + dy, cz + dz)
-				if chunk and not collided_chunks_set.has(chunk) and not collision_build_queue.has(chunk):
+				if chunk and not collided_chunks_set.has(chunk) and not queued_col_set.has(chunk):
 					collision_build_queue.append(chunk)
+					queued_col_set[chunk] = true
 
 	if collision_build_queue.size() > 1:
 		collision_build_queue.sort_custom(func(a, b):
@@ -169,14 +178,20 @@ func _refresh_mesh_queue(cx: int, cy: int, cz: int, p_pos: Vector3) -> void:
 	var render_rad: int = int(render_distance_preset)
 	var new_queue: Array = []
 
-	for dx in range(-render_rad, render_rad + 1):
-		for dy in range(-render_rad, render_rad + 1):
-			for dz in range(-render_rad, render_rad + 1):
-				if (dx * dx + dy * dy + dz * dz) <= (render_rad * render_rad):
-					var chunk = get_chunk_at(cx + dx, cy + dy, cz + dz)
-					if chunk and not built_chunks_set.has(chunk) and not mesh_build_queue.has(chunk):
-						new_queue.append(chunk)
+	# Balayage cylindrique tronqué : 2 chunks en dessous, 1 au-dessus
+	var min_dy: int = -2
+	var max_dy: int = 1
 
+	for dx in range(-render_rad, render_rad + 1):
+		for dz in range(-render_rad, render_rad + 1):
+			if (dx * dx + dz * dz) <= (render_rad * render_rad):
+				for dy in range(min_dy, max_dy + 1):
+					var chunk = get_chunk_at(cx + dx, cy + dy, cz + dz)
+					if chunk and not built_chunks_set.has(chunk) and not queued_mesh_set.has(chunk):
+						new_queue.append(chunk)
+						queued_mesh_set[chunk] = true
+
+	# Tri uniquement des nouveaux éléments entrants
 	new_queue.sort_custom(func(a, b):
 		return Vector3(a.ChunkPos).distance_squared_to(p_pos) < Vector3(b.ChunkPos).distance_squared_to(p_pos)
 	)
@@ -217,6 +232,10 @@ func _on_voxels_ready() -> void:
 	
 	is_generating_voxels = false
 	
+	# Partage direct du buffer de blocs via une instance de chunk
+	if chunks.size() > 0:
+		chunks[0].SetBlockBuffer(blocks)
+	
 	var loading_screen: LoadingScreen = get_tree().root.find_child("LoadingScreen", true, false)
 	if loading_screen:
 		loading_screen.visible = false
@@ -233,7 +252,7 @@ func _on_voxels_ready() -> void:
 	
 	last_player_chunk_pos = Vector3i(spawn_cx, spawn_cy, spawn_cz)
 
-	# 3 chunks verticaux sous le joueur au spawn
+	# 3 chunks verticaux sous le joueur construits immédiatement au spawn
 	for dy in range(-2, 1):
 		var chunk = get_chunk_at(spawn_cx, spawn_cy + dy, spawn_cz)
 		if chunk:
@@ -257,7 +276,13 @@ func get_block_index(x: int, y: int, z: int) -> int:
 func set_tile(x: int, y: int, z: int, type: int) -> void:
 	if x < 0 or x >= width or y < 0 or y >= height or z < 0 or z >= depth:
 		return
+	
+	# 1. Mise à jour côté GDScript
 	blocks[get_block_index(x, y, z)] = type
+	
+	# 2. Mise à jour immédiate du buffer partagé C#
+	if chunks.size() > 0:
+		chunks[0].SetBlock(x, y, z, width, depth, type)
 
 func get_tile(x: int, y: int, z: int) -> int:
 	if x < 0 or x >= width or y < 0 or y >= height or z < 0 or z >= depth:
