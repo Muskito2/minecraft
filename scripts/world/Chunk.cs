@@ -4,6 +4,14 @@ using System.Collections.Generic;
 
 public partial class Chunk : MeshInstance3D
 {
+	public struct ChunkMeshData
+	{
+		public Vector3[] Vertices;
+		public Vector2[] UVs;
+		public Color[] Colors;
+		public bool HasGeometry => Vertices != null && Vertices.Length > 0;
+	}
+
 	public Node LevelNode;
 	public Vector3I ChunkPos;
 	public int ChunkSize = 16;
@@ -39,29 +47,25 @@ public partial class Chunk : MeshInstance3D
 		Position = new Vector3(pos.X, pos.Y, pos.Z);
 		MaterialOverride = sharedMaterial;
 
-		// 1. Désactiver les calculs de boucle interne superflus pour ce Node
 		SetProcess(false);
 		SetPhysicsProcess(false);
 		SetProcessInput(false);
 		SetProcessUnhandledInput(false);
 
-		// 2. Masquer le chunk par défaut (inactif tant qu'il n'a pas de faces visibles)
 		Visible = false;
 	}
 
-	public void Rebuild()
+	/// <summary>
+	/// Calcule la géométrie de manière thread-safe (utilisable dans un Task ou Thread de fond).
+	/// </summary>
+	public ChunkMeshData BuildMeshData(byte[] blocks, int worldWidth, int worldHeight, int worldDepth)
 	{
-		byte[] blocks = (byte[])LevelNode.Get("blocks");
-		int worldWidth = (int)LevelNode.Get("width");
-		int worldHeight = (int)LevelNode.Get("height");
-		int worldDepth = (int)LevelNode.Get("depth");
-
-		// 1. Scan ultra-rapide par accès mémoire linéaire pour vérifier si le chunk est vide
-		bool hasBlocks = false;
 		int startX = ChunkPos.X;
 		int startY = ChunkPos.Y;
 		int startZ = ChunkPos.Z;
 
+		// 1. Scan ultra-rapide en mémoire contiguë
+		bool hasBlocks = false;
 		for (int y = 0; y < ChunkSize && !hasBlocks; y++)
 		{
 			int wy = startY + y;
@@ -86,14 +90,9 @@ public partial class Chunk : MeshInstance3D
 		}
 
 		if (!hasBlocks)
-		{
-			Mesh = null;
-			Visible = false;
-			UpdateCollision(null);
-			return;
-		}
+			return default;
 
-		// 2. Génération géométrique des faces exposées
+		// 2. Construction des sommets
 		var vertices = new List<Vector3>();
 		var uvs = new List<Vector2>();
 		var colors = new List<Color>();
@@ -153,26 +152,73 @@ public partial class Chunk : MeshInstance3D
 			}
 		}
 
-		if (vertices.Count > 0)
+		if (vertices.Count == 0)
+			return default;
+
+		return new ChunkMeshData
 		{
-			var arrays = new Godot.Collections.Array();
-			arrays.Resize((int)Mesh.ArrayType.Max);
-			arrays[(int)Mesh.ArrayType.Vertex] = vertices.ToArray();
-			arrays[(int)Mesh.ArrayType.TexUV] = uvs.ToArray();
-			arrays[(int)Mesh.ArrayType.Color] = colors.ToArray();
+			Vertices = vertices.ToArray(),
+			UVs = uvs.ToArray(),
+			Colors = colors.ToArray()
+		};
+	}
 
-			var arrMesh = new ArrayMesh();
-			arrMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
-			Mesh = arrMesh;
-
-			Visible = true;
-			UpdateCollision(arrMesh);
-		}
-		else
+	/// <summary>
+	/// Applique les données de maillage au MeshInstance3D (doit s'exécuter sur le Main Thread).
+	/// </summary>
+	public void ApplyMeshData(ChunkMeshData data, bool generateCollision = true)
+	{
+		if (!data.HasGeometry)
 		{
 			Mesh = null;
 			Visible = false;
 			UpdateCollision(null);
+			return;
+		}
+
+		var arrays = new Godot.Collections.Array();
+		arrays.Resize((int)Mesh.ArrayType.Max);
+		arrays[(int)Mesh.ArrayType.Vertex] = data.Vertices;
+		arrays[(int)Mesh.ArrayType.TexUV] = data.UVs;
+		arrays[(int)Mesh.ArrayType.Color] = data.Colors;
+
+		var arrMesh = new ArrayMesh();
+		arrMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+		Mesh = arrMesh;
+		Visible = true;
+
+		if (generateCollision)
+		{
+			UpdateCollision(arrMesh);
+		}
+	}
+
+	/// <summary>
+	/// Reconstruction synchrone classique avec choix de générer ou non la collision.
+	/// </summary>
+	public void Rebuild(bool generateCollision = true)
+	{
+		byte[] blocks = (byte[])LevelNode.Get("blocks");
+		int worldWidth = (int)LevelNode.Get("width");
+		int worldHeight = (int)LevelNode.Get("height");
+		int worldDepth = (int)LevelNode.Get("depth");
+
+		ChunkMeshData data = BuildMeshData(blocks, worldWidth, worldHeight, worldDepth);
+		ApplyMeshData(data, generateCollision);
+	}
+
+	/// <summary>
+	/// S'assure que la collision est active pour ce chunk (à appeler quand le joueur entre dans le rayon).
+	/// </summary>
+	public void EnsureCollision()
+	{
+		if (Mesh is ArrayMesh arrMesh)
+		{
+			var colShape = FindChild("CollisionShape3D", true, false) as CollisionShape3D;
+			if (colShape == null || colShape.Shape == null)
+			{
+				UpdateCollision(arrMesh);
+			}
 		}
 	}
 

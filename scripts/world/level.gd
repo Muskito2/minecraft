@@ -4,9 +4,9 @@ extends Node3D
 signal level_loaded
 signal chunks_progress_updated(built: int, total: int, remaining: int)
 
-@export var width: int = 600
+@export var width: int = 1024
 @export var height: int = 64
-@export var depth: int = 600
+@export var depth: int = 1024
 @export var chunk_size: int = 16
 
 var voxels_ready_time_ms: float = 0.0
@@ -24,7 +24,7 @@ const FPS_MIN_TARGET: float = 60.0
 const FPS_MAX_TARGET: float = 90.0
 const EMERGENCY_FPS_DROP: float = 45.0
 
-# Bornes pour l'intervalle adaptatif (appliqué à P1 et P2)
+# Bornes pour l'intervalle adaptatif
 const MIN_INTERVAL: float = 0.0
 const MAX_DYNAMIC_INTERVAL: float = 0.061
 
@@ -60,8 +60,8 @@ func _ready() -> void:
 	# Moniteurs par frame
 	Performance.add_custom_monitor("Chrono/Level_Process_Time_ms", func(): return process_time_ms)
 	Performance.add_custom_monitor("Chrono/Chunk_Rebuild_Step_ms", func(): return rebuild_step_time_ms)
-	# Enregistre le moniteur personnalisé visible dans l'onglet Monitors
 	Performance.add_custom_monitor("Chrono/Voxels_Ready_Time_ms", func(): return voxels_ready_time_ms)
+
 	blocks.resize(width * height * depth)
 	_setup_shared_material()
 	create_chunks()
@@ -82,7 +82,6 @@ func _setup_shared_material() -> void:
 
 func _process(delta: float) -> void:
 	var t_process_start: int = Time.get_ticks_usec()
-	# (On ne remet plus rebuild_step_time_ms à 0 ici)
 
 	# Phase 1 : Écran de chargement
 	if is_generating_voxels:
@@ -119,17 +118,21 @@ func _process(delta: float) -> void:
 		build_timer = 0.0
 		
 		var chunk_to_build = null
+		var should_have_collision: bool = false
+		
+		# P1 construit avec collision, P2 sans collision pour booster le framerate
 		if p1_index < priority_1_chunks.size():
 			chunk_to_build = priority_1_chunks[p1_index]
 			p1_index += 1
+			should_have_collision = true
 		elif p2_index < priority_2_chunks.size():
 			chunk_to_build = priority_2_chunks[p2_index]
 			p2_index += 1
+			should_have_collision = false
 			
 		if chunk_to_build:
 			var t_rebuild_start: int = Time.get_ticks_usec()
-			chunk_to_build.Rebuild()
-			# Ne s'actualise que lorsqu'un vrai chunk est reconstruit
+			chunk_to_build.Rebuild(should_have_collision)
 			rebuild_step_time_ms = (Time.get_ticks_usec() - t_rebuild_start) / 1000.0
 			
 			built_chunks_count += 1
@@ -146,7 +149,6 @@ func _update_ui_progress() -> void:
 			progress_label.text = "Chunks: %d / %d (Restants: %d)" % [built_chunks_count, total_chunks, remaining]
 		else:
 			progress_label.text = "Chunks: %d / %d (Complet)" % [built_chunks_count, total_chunks]
-
 
 func _threaded_generate() -> void:
 	var gen = LEVEL_GEN_CS.new()
@@ -176,7 +178,7 @@ func _on_voxels_ready() -> void:
 	while spawn_y > 0 and not is_solid(center_x, spawn_y, center_z):
 		spawn_y -= 1
 	
-	# Coordonnées du spawn stockées dans des scalaires locaux (accès ultra rapide)
+	# Coordonnées du spawn stockées dans des scalaires locaux
 	var spawn_x: int = center_x
 	var spawn_y_val: int = spawn_y
 	var spawn_z: int = center_z
@@ -189,7 +191,7 @@ func _on_voxels_ready() -> void:
 		else:
 			priority_2_chunks.append(chunk)
 			
-	# Tri rapide basé sur les entiers ChunkPos sans appeler de méthodes d'objets
+	# Tri rapide basé sur les entiers ChunkPos
 	var sort_by_dist = func(a, b) -> bool:
 		var pos_a = a.ChunkPos
 		var dx_a: int = pos_a.x - spawn_x
@@ -208,7 +210,7 @@ func _on_voxels_ready() -> void:
 	priority_1_chunks.sort_custom(sort_by_dist)
 	priority_2_chunks.sort_custom(sort_by_dist)
 	
-	# Générer immédiatement les FAST_INITIAL_CHUNKS premiers chunks en C# via index
+	# FAST_INITIAL_CHUNKS générés immédiatement avec collision
 	var fast_count: int = 0
 	while fast_count < FAST_INITIAL_CHUNKS:
 		var c = null
@@ -221,14 +223,13 @@ func _on_voxels_ready() -> void:
 		else:
 			break
 			
-		c.Rebuild()
+		c.Rebuild(true)
 		built_chunks_count += 1
 		fast_count += 1
 	
 	_update_ui_progress()
 	level_loaded.emit()
 
-	# Calcul final en millisecondes
 	voxels_ready_time_ms = (Time.get_ticks_usec() - t_start) / 1000.0
 	print("[Perf] _on_voxels_ready a pris : ", voxels_ready_time_ms, " ms")
 
@@ -258,7 +259,7 @@ func create_chunks() -> void:
 			for cz in range(chunks_z):
 				var chunk = CHUNK_CS.new()
 				var c_pos := Vector3i(cx * chunk_size, cy * chunk_size, cz * chunk_size)
-				chunk.InitChunk(self, c_pos, chunk_size, shared_material) # Init C#
+				chunk.InitChunk(self, c_pos, chunk_size, shared_material)
 				add_child(chunk)
 				chunks.append(chunk)
 
@@ -286,7 +287,7 @@ func set_tile_and_update(x: int, y: int, z: int, type: int) -> void:
 	
 	var main_chunk = get_chunk_at(cx, cy, cz)
 	if main_chunk:
-		main_chunk.Rebuild() # Appel C#
+		main_chunk.Rebuild(true)
 	
 	var lx: int = x % chunk_size
 	var ly: int = y % chunk_size
@@ -294,21 +295,21 @@ func set_tile_and_update(x: int, y: int, z: int, type: int) -> void:
 	
 	if lx == 0:
 		var c = get_chunk_at(cx - 1, cy, cz)
-		if c: c.Rebuild()
+		if c: c.Rebuild(true)
 	elif lx == chunk_size - 1:
 		var c = get_chunk_at(cx + 1, cy, cz)
-		if c: c.Rebuild()
+		if c: c.Rebuild(true)
 		
 	if ly == 0:
 		var c = get_chunk_at(cx, cy - 1, cz)
-		if c: c.Rebuild()
+		if c: c.Rebuild(true)
 	elif ly == chunk_size - 1:
 		var c = get_chunk_at(cx, cy + 1, cz)
-		if c: c.Rebuild()
+		if c: c.Rebuild(true)
 		
 	if lz == 0:
 		var c = get_chunk_at(cx, cy, cz - 1)
-		if c: c.Rebuild()
+		if c: c.Rebuild(true)
 	elif lz == chunk_size - 1:
 		var c = get_chunk_at(cx, cy, cz + 1)
-		if c: c.Rebuild()
+		if c: c.Rebuild(true)
