@@ -9,5 +9,12 @@ script = ExtResource("1_fps")
 offset_left = 10.0
 offset_top = 10.0
 offset_right = 150.0
-offset_bottom = 35.0
-text = "FPS: 60"
+offset_bottom = 33.0
+text = "60 fps"
+
+[node name="ChunkProgressLabel" type="Label" parent="." unique_id=1960372817]
+offset_left = 10.0
+offset_top = 35.0
+offset_right = 350.0
+offset_bottom = 58.0
+text = "Chunks: 0 / 0"
