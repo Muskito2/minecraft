@@ -4,10 +4,14 @@ extends Node3D
 signal level_loaded
 signal chunks_progress_updated(built: int, total: int, remaining: int)
 
-@export var width: int = 1024
+@export var width: int = 600
 @export var height: int = 64
-@export var depth: int = 1024
+@export var depth: int = 600
 @export var chunk_size: int = 16
+
+var voxels_ready_time_ms: float = 0.0
+var process_time_ms: float = 0.0
+var rebuild_step_time_ms: float = 0.0
 
 # Chargement de la classe C#
 const CHUNK_CS = preload("res://scripts/world/Chunk.cs")
@@ -49,7 +53,15 @@ var current_status: String = "Loading..."
 var current_progress: float = 0.0
 var is_generating_voxels: bool = true
 
+var p1_index: int = 0
+var p2_index: int = 0
+
 func _ready() -> void:
+	# Moniteurs par frame
+	Performance.add_custom_monitor("Chrono/Level_Process_Time_ms", func(): return process_time_ms)
+	Performance.add_custom_monitor("Chrono/Chunk_Rebuild_Step_ms", func(): return rebuild_step_time_ms)
+	# Enregistre le moniteur personnalisé visible dans l'onglet Monitors
+	Performance.add_custom_monitor("Chrono/Voxels_Ready_Time_ms", func(): return voxels_ready_time_ms)
 	blocks.resize(width * height * depth)
 	_setup_shared_material()
 	create_chunks()
@@ -69,50 +81,61 @@ func _setup_shared_material() -> void:
 	shared_material.vertex_color_use_as_albedo = true
 
 func _process(delta: float) -> void:
+	var t_process_start: int = Time.get_ticks_usec()
+	# (On ne remet plus rebuild_step_time_ms à 0 ici)
+
 	# Phase 1 : Écran de chargement
 	if is_generating_voxels:
 		var loading_screen: LoadingScreen = get_tree().root.find_child("LoadingScreen", true, false)
 		if loading_screen:
 			loading_screen.set_progress(current_title, current_status, current_progress)
+		process_time_ms = (Time.get_ticks_usec() - t_process_start) / 1000.0
 		return
 
-	# Recherche du label d'UI si pas encore trouvé
 	if not progress_label:
 		progress_label = get_tree().root.find_child("ChunkProgressLabel", true, false)
 
-	# Si tous les chunks sont construits
-	if priority_1_chunks.is_empty() and priority_2_chunks.is_empty():
+	# Si tous les chunks ont été parcourus
+	if p1_index >= priority_1_chunks.size() and p2_index >= priority_2_chunks.size():
+		process_time_ms = (Time.get_ticks_usec() - t_process_start) / 1000.0
 		return
 
 	var current_fps: float = Engine.get_frames_per_second()
 	
-	# Régulation dynamique uniforme selon le FPS
 	if current_fps > FPS_MAX_TARGET:
 		dynamic_interval = maxf(MIN_INTERVAL, dynamic_interval - (ADAPT_STEP_ACCEL * delta * 60.0))
 	elif current_fps < FPS_MIN_TARGET:
 		dynamic_interval = minf(MAX_DYNAMIC_INTERVAL, dynamic_interval + (ADAPT_STEP_BRAKE * delta * 60.0))
 
-	# P1 et P2 utilisent le même dynamisme adaptatif
 	var target_interval: float = dynamic_interval
 
 	build_timer += delta
 	if build_timer >= target_interval:
 		if current_fps < EMERGENCY_FPS_DROP:
 			build_timer = target_interval * 0.5
+			process_time_ms = (Time.get_ticks_usec() - t_process_start) / 1000.0
 			return
 		
 		build_timer = 0.0
 		
 		var chunk_to_build = null
-		if not priority_1_chunks.is_empty():
-			chunk_to_build = priority_1_chunks.pop_front()
-		elif not priority_2_chunks.is_empty():
-			chunk_to_build = priority_2_chunks.pop_front()
+		if p1_index < priority_1_chunks.size():
+			chunk_to_build = priority_1_chunks[p1_index]
+			p1_index += 1
+		elif p2_index < priority_2_chunks.size():
+			chunk_to_build = priority_2_chunks[p2_index]
+			p2_index += 1
 			
 		if chunk_to_build:
-			chunk_to_build.Rebuild() # Méthode C#
+			var t_rebuild_start: int = Time.get_ticks_usec()
+			chunk_to_build.Rebuild()
+			# Ne s'actualise que lorsqu'un vrai chunk est reconstruit
+			rebuild_step_time_ms = (Time.get_ticks_usec() - t_rebuild_start) / 1000.0
+			
 			built_chunks_count += 1
 			_update_ui_progress()
+
+	process_time_ms = (Time.get_ticks_usec() - t_process_start) / 1000.0
 
 func _update_ui_progress() -> void:
 	var remaining: int = total_chunks - built_chunks_count
@@ -136,6 +159,8 @@ func _on_gen_progress(title: String, status: String, percent: float) -> void:
 	current_progress = percent
 
 func _on_voxels_ready() -> void:
+	var t_start: int = Time.get_ticks_usec()
+
 	if load_thread.is_started():
 		load_thread.wait_to_finish()
 	
@@ -151,38 +176,61 @@ func _on_voxels_ready() -> void:
 	while spawn_y > 0 and not is_solid(center_x, spawn_y, center_z):
 		spawn_y -= 1
 	
-	var player_spawn := Vector3(center_x, spawn_y, center_z)
+	# Coordonnées du spawn stockées dans des scalaires locaux (accès ultra rapide)
+	var spawn_x: int = center_x
+	var spawn_y_val: int = spawn_y
+	var spawn_z: int = center_z
 	
+	# Répartition dans les listes de priorité
 	for chunk in chunks:
-		var cy: float = chunk.ChunkPos.y # Propriété C#
+		var cy: int = chunk.ChunkPos.y
 		if cy >= (spawn_y - 16) and cy <= (spawn_y + 64):
 			priority_1_chunks.append(chunk)
 		else:
 			priority_2_chunks.append(chunk)
 			
+	# Tri rapide basé sur les entiers ChunkPos sans appeler de méthodes d'objets
 	var sort_by_dist = func(a, b) -> bool:
-		return a.global_position.distance_squared_to(player_spawn) < b.global_position.distance_squared_to(player_spawn)
+		var pos_a = a.ChunkPos
+		var dx_a: int = pos_a.x - spawn_x
+		var dy_a: int = pos_a.y - spawn_y_val
+		var dz_a: int = pos_a.z - spawn_z
+		var dist_a: int = dx_a * dx_a + dy_a * dy_a + dz_a * dz_a
+
+		var pos_b = b.ChunkPos
+		var dx_b: int = pos_b.x - spawn_x
+		var dy_b: int = pos_b.y - spawn_y_val
+		var dz_b: int = pos_b.z - spawn_z
+		var dist_b: int = dx_b * dx_b + dy_b * dy_b + dz_b * dz_b
+
+		return dist_a < dist_b
 	
 	priority_1_chunks.sort_custom(sort_by_dist)
 	priority_2_chunks.sort_custom(sort_by_dist)
 	
-	# Générer immédiatement les FAST_INITIAL_CHUNKS premiers chunks en C#
+	# Générer immédiatement les FAST_INITIAL_CHUNKS premiers chunks en C# via index
 	var fast_count: int = 0
 	while fast_count < FAST_INITIAL_CHUNKS:
 		var c = null
-		if not priority_1_chunks.is_empty():
-			c = priority_1_chunks.pop_front()
-		elif not priority_2_chunks.is_empty():
-			c = priority_2_chunks.pop_front()
+		if p1_index < priority_1_chunks.size():
+			c = priority_1_chunks[p1_index]
+			p1_index += 1
+		elif p2_index < priority_2_chunks.size():
+			c = priority_2_chunks[p2_index]
+			p2_index += 1
 		else:
 			break
 			
-		c.Rebuild() # Méthode C#
+		c.Rebuild()
 		built_chunks_count += 1
 		fast_count += 1
 	
 	_update_ui_progress()
 	level_loaded.emit()
+
+	# Calcul final en millisecondes
+	voxels_ready_time_ms = (Time.get_ticks_usec() - t_start) / 1000.0
+	print("[Perf] _on_voxels_ready a pris : ", voxels_ready_time_ms, " ms")
 
 func get_block_index(x: int, y: int, z: int) -> int:
 	return (y * depth + z) * width + x

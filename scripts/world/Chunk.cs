@@ -4,7 +4,7 @@ using System.Collections.Generic;
 
 public partial class Chunk : MeshInstance3D
 {
-	public Node LevelNode; // Référence vers Level
+	public Node LevelNode;
 	public Vector3I ChunkPos;
 	public int ChunkSize = 16;
 
@@ -37,26 +37,46 @@ public partial class Chunk : MeshInstance3D
 		ChunkPos = pos;
 		ChunkSize = size;
 		Position = new Vector3(pos.X, pos.Y, pos.Z);
-		MaterialOverride = sharedMaterial; // Utilise un matériau partagé au lieu de le recharger à chaque chunk
+		MaterialOverride = sharedMaterial;
+
+		// 1. Désactiver les calculs de boucle interne superflus pour ce Node
+		SetProcess(false);
+		SetPhysicsProcess(false);
+		SetProcessInput(false);
+		SetProcessUnhandledInput(false);
+
+		// 2. Masquer le chunk par défaut (inactif tant qu'il n'a pas de faces visibles)
+		Visible = false;
 	}
 
 	public void Rebuild()
 	{
-		// 1. Appel rapide pour récupérer le tableau d'octets de Level
 		byte[] blocks = (byte[])LevelNode.Get("blocks");
 		int worldWidth = (int)LevelNode.Get("width");
 		int worldHeight = (int)LevelNode.Get("height");
 		int worldDepth = (int)LevelNode.Get("depth");
 
-		// 2. Vérification ultra-rapide si le chunk est 100% vide
+		// 1. Scan ultra-rapide par accès mémoire linéaire pour vérifier si le chunk est vide
 		bool hasBlocks = false;
-		for (int x = 0; x < ChunkSize && !hasBlocks; x++)
+		int startX = ChunkPos.X;
+		int startY = ChunkPos.Y;
+		int startZ = ChunkPos.Z;
+
+		for (int y = 0; y < ChunkSize && !hasBlocks; y++)
 		{
-			for (int y = 0; y < ChunkSize && !hasBlocks; y++)
+			int wy = startY + y;
+			if (wy < 0 || wy >= worldHeight) continue;
+
+			for (int z = 0; z < ChunkSize && !hasBlocks; z++)
 			{
-				for (int z = 0; z < ChunkSize; z++)
+				int wz = startZ + z;
+				if (wz < 0 || wz >= worldDepth) continue;
+
+				int rowOffset = (wy * worldDepth + wz) * worldWidth;
+				for (int x = 0; x < ChunkSize; x++)
 				{
-					if (GetTileRaw(blocks, ChunkPos.X + x, ChunkPos.Y + y, ChunkPos.Z + z, worldWidth, worldHeight, worldDepth) != 0)
+					int wx = startX + x;
+					if (wx >= 0 && wx < worldWidth && blocks[rowOffset + wx] != 0)
 					{
 						hasBlocks = true;
 						break;
@@ -68,11 +88,12 @@ public partial class Chunk : MeshInstance3D
 		if (!hasBlocks)
 		{
 			Mesh = null;
+			Visible = false;
 			UpdateCollision(null);
 			return;
 		}
 
-		// 3. Construction des arrays bruts (beaucoup plus rapide que SurfaceTool)
+		// 2. Génération géométrique des faces exposées
 		var vertices = new List<Vector3>();
 		var uvs = new List<Vector2>();
 		var colors = new List<Color>();
@@ -85,12 +106,12 @@ public partial class Chunk : MeshInstance3D
 			{
 				for (int z = 0; z < ChunkSize; z++)
 				{
-					int wx = ChunkPos.X + x;
-					int wy = ChunkPos.Y + y;
-					int wz = ChunkPos.Z + z;
+					int wx = startX + x;
+					int wy = startY + y;
+					int wz = startZ + z;
 
 					int id = GetTileRaw(blocks, wx, wy, wz, worldWidth, worldHeight, worldDepth);
-					if (id == 0) continue; // AIR
+					if (id == 0) continue;
 
 					Vector3 blockPos = new Vector3(x, y, z);
 
@@ -99,10 +120,9 @@ public partial class Chunk : MeshInstance3D
 						Vector3I dir = FaceDirs[f];
 						int neighborId = GetTileRaw(blocks, wx + dir.X, wy + dir.Y, wz + dir.Z, worldWidth, worldHeight, worldDepth);
 
-						// Si le voisin n'est pas opaque
 						if (!IsOpaque(neighborId))
 						{
-							if (id == 18 && neighborId == 18) continue; // Ne pas dessiner faces internes entre feuilles
+							if (id == 18 && neighborId == 18) continue;
 
 							int texIdx = GetTextureIndex(id, dir.Y);
 							float u0 = (texIdx % 16) * uvSize;
@@ -144,11 +164,14 @@ public partial class Chunk : MeshInstance3D
 			var arrMesh = new ArrayMesh();
 			arrMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
 			Mesh = arrMesh;
+
+			Visible = true;
 			UpdateCollision(arrMesh);
 		}
 		else
 		{
 			Mesh = null;
+			Visible = false;
 			UpdateCollision(null);
 		}
 	}
@@ -180,26 +203,26 @@ public partial class Chunk : MeshInstance3D
 
 	private static bool IsOpaque(int id)
 	{
-		return id != 0 && id != 8 && id != 9 && id != 18; // AIR, WATER, CALM_WATER, LEAVES
+		return id != 0 && id != 8 && id != 9 && id != 18;
 	}
 
 	private static int GetTextureIndex(int id, int faceY)
 	{
 		switch (id)
 		{
-			case 1: case 4: return 1; // ROCK, STONE
-			case 2: // GRASS
+			case 1: case 4: return 1;
+			case 2:
 				if (faceY > 0) return 0;
 				if (faceY < 0) return 2;
 				return 3;
-			case 3: return 2;  // DIRT
-			case 5: return 4;  // WOOD
-			case 7: return 17; // BEDROCK
-			case 8: case 9: return 14; // WATER
-			case 12: return 18; // SAND
-			case 13: return 19; // GRAVEL
-			case 17: return faceY != 0 ? 21 : 20; // LOG
-			case 18: return 22; // LEAVES
+			case 3: return 2;
+			case 5: return 4;
+			case 7: return 17;
+			case 8: case 9: return 14;
+			case 12: return 18;
+			case 13: return 19;
+			case 17: return faceY != 0 ? 21 : 20;
+			case 18: return 22;
 			default: return 1;
 		}
 	}
