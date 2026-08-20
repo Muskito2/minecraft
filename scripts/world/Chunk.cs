@@ -49,6 +49,12 @@ public partial class Chunk : MeshInstance3D
 		ChunkSize = size;
 		Position = new Vector3(pos.X, pos.Y, pos.Z);
 		MaterialOverride = sharedMaterial;
+		
+		CustomAabb = new Aabb(Vector3.Zero, new Vector3(size, size, size));
+
+		// Couche fine matérielle : coupure GPU automatique à 3 chunks (48m)
+		VisibilityRangeEnd = 112.0f;
+		VisibilityRangeEndMargin = 16.0f;
 
 		SetProcess(false);
 		SetPhysicsProcess(false);
@@ -189,7 +195,6 @@ public partial class Chunk : MeshInstance3D
 		var arrMesh = new ArrayMesh();
 		arrMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
 		Mesh = arrMesh;
-		Visible = true;
 
 		if (generateCollision)
 		{
@@ -213,38 +218,35 @@ public partial class Chunk : MeshInstance3D
 			}).CallDeferred();
 		});
 	}
-	
-	
 
-
-public void SetBlock(int x, int y, int z, int w, int d, byte type)
-{
-	if (WorldBlocks != null)
+	public void SetBlock(int x, int y, int z, int w, int d, byte type)
 	{
-		int idx = (y * d + z) * w + x;
-		if (idx >= 0 && idx < WorldBlocks.Length)
+		if (WorldBlocks != null)
 		{
-			WorldBlocks[idx] = type;
+			int idx = (y * d + z) * w + x;
+			if (idx >= 0 && idx < WorldBlocks.Length)
+			{
+				WorldBlocks[idx] = type;
+			}
 		}
 	}
-}
 
 	public void Rebuild(bool generateCollision = true)
-{
-	byte[] blocks = WorldBlocks;
-	if (blocks == null)
 	{
-		blocks = (byte[])LevelNode.Get("blocks");
-		WorldBlocks = blocks;
+		byte[] blocks = WorldBlocks;
+		if (blocks == null)
+		{
+			blocks = (byte[])LevelNode.Get("blocks");
+			WorldBlocks = blocks;
+		}
+
+		int w = (int)LevelNode.Get("width");
+		int h = (int)LevelNode.Get("height");
+		int d = (int)LevelNode.Get("depth");
+
+		ChunkMeshData data = BuildMeshData(blocks, w, h, d);
+		ApplyMeshData(data, generateCollision);
 	}
-
-	int w = (int)LevelNode.Get("width");
-	int h = (int)LevelNode.Get("height");
-	int d = (int)LevelNode.Get("depth");
-
-	ChunkMeshData data = BuildMeshData(blocks, w, h, d);
-	ApplyMeshData(data, generateCollision);
-}
 
 	public void EnsureCollision()
 	{

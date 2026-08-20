@@ -12,9 +12,9 @@ enum RenderDistance {
 }
 
 @export var render_distance_preset: RenderDistance = RenderDistance.SHORT
-@export var width: int = 1000
+@export var width: int = 1024
 @export var height: int = 64
-@export var depth: int = 1000
+@export var depth: int = 1024
 @export var chunk_size: int = 16
 @export var player_node: Node3D
 
@@ -23,12 +23,15 @@ const FAST_QUEUE_TRIGGER: int = 200
 const SLOW_QUEUE_TRIGGER: int = 30
 
 # Budget temps par frame en microsecondes (Time-Slicing)
-const FAST_TIME_BUDGET_USEC: int = 3000  # ~3.5 ms max allouées au dispatch en mode FAST
-const SLOW_TIME_BUDGET_USEC: int = 500  # ~1.0 ms max allouées au dispatch en mode SLOW
+const FAST_TIME_BUDGET_USEC: int = 2500  # ~3.5 ms max allouées au dispatch en mode FAST
+const SLOW_TIME_BUDGET_USEC: int = 500   # ~1.0 ms max allouées au dispatch en mode SLOW
 
 # File de collisions (séparée et bridée pour éviter les freezes Trimesh)
 const COLLISION_RADIUS_CHUNKS: int = 1
 const COLLISION_BUILD_INTERVAL: float = 0.1
+
+# Rayon de la couche grossière (en nombre de chunks)
+const COARSE_VISIBILITY_RADIUS_CHUNKS: int = 8
 
 var voxels_ready_time_ms: float = 0.0
 var process_time_ms: float = 0.0
@@ -49,6 +52,9 @@ var queued_col_set: Dictionary = {}
 var built_chunks_set: Dictionary = {}
 var collided_chunks_set: Dictionary = {}
 
+# Maintient uniquement les chunks actuellement passés à visible = true
+var currently_visible_set: Dictionary = {}
+
 var total_chunks: int = 0
 var built_chunks_count: int = 0
 
@@ -66,6 +72,9 @@ var current_progress: float = 0.0
 var is_generating_voxels: bool = true
 
 func _ready() -> void:
+	DisplayServer.window_set_vsync_mode(0)
+	Engine.max_fps = 0
+	
 	blocks.resize(width * height * depth)
 	_setup_shared_material()
 	create_chunks()
@@ -97,7 +106,13 @@ func _process(delta: float) -> void:
 	if not progress_label:
 		progress_label = get_tree().root.find_child("ChunkProgressLabel", true, false)
 
-	update_player_view_and_queues()
+	var changed_chunk: bool = update_player_view_and_queues()
+
+	# OPTIMISATION 2 : Si on vient de franchir un chunk, on saute le dispatching lourd de mesh
+	# pour cette frame unique afin d'éviter le cumul de charge.
+	if changed_chunk:
+		process_time_ms = (Time.get_ticks_usec() - t_process_start) / 1000.0
+		return
 
 	# Logique d'hystérésis pour le mode FAST / SLOW
 	var in_queue: int = mesh_build_queue.size()
@@ -114,7 +129,6 @@ func _process(delta: float) -> void:
 	var processed_meshes: bool = false
 
 	while mesh_build_queue.size() > 0:
-		# Vérification du budget temps pour ne jamais faire chuter le framerate
 		if (Time.get_ticks_usec() - t_mesh_start) >= time_budget:
 			break
 
@@ -126,6 +140,14 @@ func _process(delta: float) -> void:
 			built_chunks_set[chunk] = true
 			built_chunks_count += 1
 			processed_meshes = true
+			
+			# FIX : Si ce chunk qui vient d'être maillé est dans notre rayon de visibilité, on le rend visible immédiatement !
+			var p_pos: Vector3 = _get_player_position()
+			var dist_sq: float = Vector3(chunk.ChunkPos).distance_squared_to(p_pos)
+			var max_vis_dist: float = float(COARSE_VISIBILITY_RADIUS_CHUNKS * chunk_size)
+			if dist_sq <= (max_vis_dist * max_vis_dist):
+				chunk.visible = true
+				currently_visible_set[chunk] = true
 
 	if processed_meshes:
 		_update_ui_progress()
@@ -151,7 +173,7 @@ func _process(delta: float) -> void:
 
 	process_time_ms = (Time.get_ticks_usec() - t_process_start) / 1000.0
 
-func update_player_view_and_queues() -> void:
+func update_player_view_and_queues() -> bool:
 	var p_pos: Vector3 = _get_player_position()
 	var cx: int = int(floor(p_pos.x / float(chunk_size)))
 	var cy: int = int(floor(p_pos.y / float(chunk_size)))
@@ -167,18 +189,46 @@ func update_player_view_and_queues() -> void:
 					collision_build_queue.append(chunk)
 					queued_col_set[chunk] = true
 
-	if collision_build_queue.size() > 1:
-		collision_build_queue.sort_custom(func(a, b):
-			return Vector3(a.ChunkPos).distance_squared_to(p_pos) < Vector3(b.ChunkPos).distance_squared_to(p_pos)
-		)
-
+	# B. Si le joueur n'a pas changé de chunk, on évite tout recalcul
 	if current_chunk_coord == last_player_chunk_pos:
-		return
+		return false
 
 	last_player_chunk_pos = current_chunk_coord
-	_refresh_mesh_queue(cx, cy, cz, p_pos)
+	
+	# Mise à jour différentielle de la visibilité grossière et actualisation de la queue de maillage
+	_update_chunk_visibility_ring(cx, cy, cz)
+	_refresh_mesh_queue(cx, cy, cz)
+	return true
 
-func _refresh_mesh_queue(cx: int, cy: int, cz: int, p_pos: Vector3) -> void:
+func _update_chunk_visibility_ring(player_cx: int, player_cy: int, player_cz: int) -> void:
+	var next_visible_set: Dictionary = {}
+	var rad: int = COARSE_VISIBILITY_RADIUS_CHUNKS
+	
+	# Plage verticale tronquée
+	var min_dy: int = -2
+	var max_dy: int = 1
+
+	# 1. Parcours de la zone locale (cylindre tronqué)
+	for dx in range(-rad, rad + 1):
+		for dz in range(-rad, rad + 1):
+			if (dx * dx + dz * dz) <= (rad * rad):
+				for dy in range(min_dy, max_dy + 1):
+					var chunk = get_chunk_at(player_cx + dx, player_cy + dy, player_cz + dz)
+					if chunk and built_chunks_set.has(chunk):
+						next_visible_set[chunk] = true
+						if not currently_visible_set.has(chunk):
+							chunk.visible = true
+
+	# 2. Extinction différentielle des chunks sortis de la zone
+	for old_chunk in currently_visible_set.keys():
+		if not next_visible_set.has(old_chunk):
+			if is_instance_valid(old_chunk):
+				old_chunk.visible = false
+
+	# 3. Remplacement de l'ensemble actif
+	currently_visible_set = next_visible_set
+
+func _refresh_mesh_queue(cx: int, cy: int, cz: int) -> void:
 	var render_rad: int = int(render_distance_preset)
 	var new_queue: Array = []
 
@@ -186,6 +236,7 @@ func _refresh_mesh_queue(cx: int, cy: int, cz: int, p_pos: Vector3) -> void:
 	var min_dy: int = -2
 	var max_dy: int = 1
 
+	# OPTIMISATION 1 : Insertion directe sans passer par sort_custom / lambdas
 	for dx in range(-render_rad, render_rad + 1):
 		for dz in range(-render_rad, render_rad + 1):
 			if (dx * dx + dz * dz) <= (render_rad * render_rad):
@@ -195,10 +246,6 @@ func _refresh_mesh_queue(cx: int, cy: int, cz: int, p_pos: Vector3) -> void:
 						new_queue.append(chunk)
 						queued_mesh_set[chunk] = true
 
-	# Tri uniquement des nouveaux éléments entrants
-	new_queue.sort_custom(func(a, b):
-		return Vector3(a.ChunkPos).distance_squared_to(p_pos) < Vector3(b.ChunkPos).distance_squared_to(p_pos)
-	)
 	mesh_build_queue = new_queue + mesh_build_queue
 
 func _get_player_position() -> Vector3:
@@ -266,7 +313,8 @@ func _on_voxels_ready() -> void:
 			built_chunks_count += 1
 
 	is_fast_mode = true
-	_refresh_mesh_queue(spawn_cx, spawn_cy, spawn_cz, Vector3(center_x, spawn_y, center_z))
+	_refresh_mesh_queue(spawn_cx, spawn_cy, spawn_cz)
+	_update_chunk_visibility_ring(spawn_cx, spawn_cy, spawn_cz)
 	
 	_update_ui_progress()
 	level_loaded.emit()
